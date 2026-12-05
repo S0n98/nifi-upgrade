@@ -42,6 +42,8 @@ systemd/nifi.service            systemd unit for the /data layout (logs/pid in /
 offline/prepare-offline-bundle.sh  optional: build an offline bundle on a machine with internet (zip + checks, Python RPMs/wheels)
 certs/gen-nifi-certs.sh         private CA, node keystores, truststore and admin client certificate
 certs/NIFI-TLS.md               how TLS works in a NiFi cluster; certificate setup, rotation, troubleshooting
+apisix/apisix-nifi.py           configure Apache APISIX as HTTPS load balancer for the NiFi UI/API (Admin API)
+apisix/APISIX-LB.md             load balancer guide: NiFi proxy settings, OIDC callback, certificate, checks
 ```
 
 ## TLS certificates
