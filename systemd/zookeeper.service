@@ -1,0 +1,45 @@
+# /etc/systemd/system/zookeeper.service - Apache ZooKeeper 3.8/3.9, one ensemble member per NiFi node
+#
+# Layout (same on every node; adjust the paths if ZooKeeper is already installed elsewhere):
+#   /data/soft/zookeeper/apache-zookeeper-<version>-bin/   unpacked release, config in conf/zoo.cfg
+#   /data/soft/zookeeper/current                         -> symlink to the active release
+#   /data/soft/zookeeper/zk-data/{data,datalog,logs}      dataDir (+ myid), dataLogDir, logs
+#
+# Install:  see ZOOKEEPER-SYSTEMD.md (one node at a time - the ensemble needs 2 of 3 members up)
+# Check:    systemctl status zookeeper; journalctl -u zookeeper -f
+#           sudo -u zookeeper JAVA_HOME=/usr/lib/jvm/jre-21-openjdk /data/soft/zookeeper/current/bin/zkServer.sh status
+
+[Unit]
+Description=Apache ZooKeeper
+Documentation=https://zookeeper.apache.org/doc/current/zookeeperAdmin.html
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=zookeeper
+Group=zookeeper
+
+# Java 11, 17 or 21 (ZooKeeper 3.8/3.9); use the JDK ZooKeeper runs with today (ZOOKEEPER-SYSTEMD.md step 1)
+Environment=JAVA_HOME=/usr/lib/jvm/jre-21-openjdk
+# heap in MB (read by bin/zkEnv.sh); NiFi runs on the same host, so keep it small
+Environment=ZK_SERVER_HEAP=1024
+Environment=ZOO_LOG_DIR=/data/soft/zookeeper/zk-data/logs
+
+WorkingDirectory=/data/soft/zookeeper/zk-data
+# start-foreground execs java, so java is the main process systemd watches and signals
+ExecStart=/data/soft/zookeeper/current/bin/zkServer.sh start-foreground /data/soft/zookeeper/current/conf/zoo.cfg
+
+# java exits with 143 on SIGTERM: a normal stop
+SuccessExitStatus=143
+TimeoutStopSec=60
+
+Restart=on-failure
+RestartSec=10
+
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

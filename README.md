@@ -39,6 +39,8 @@ local-test.conf                 configuration used to test on a single host (NOD
 RUNBOOK.md                      operating procedure and test evidence
 UPGRADE-GUIDE-RHEL9.md          step-by-step offline upgrade of a 3-node RHEL 9 cluster (operator checklist)
 systemd/nifi.service            systemd unit for the /data layout (logs/pid in /data/soft/nifi/nifi-data)
+systemd/zookeeper.service       systemd unit for a ZooKeeper member on each NiFi node
+systemd/ZOOKEEPER-SYSTEMD.md    move a running ZooKeeper ensemble under systemd, one node at a time; start NiFi after it
 offline/prepare-offline-bundle.sh  optional: build an offline bundle on a machine with internet (zip + checks, Python RPMs/wheels)
 certs/gen-nifi-certs.sh         private CA, node keystores, truststore and admin client certificate
 certs/NIFI-TLS.md               how TLS works in a NiFi cluster; certificate setup, rotation, troubleshooting
