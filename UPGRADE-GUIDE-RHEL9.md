@@ -624,6 +624,21 @@ Not undone by a rollback: data already delivered by 2.12, and commits already pu
 | node: `journalctl -u nifi` | service start/stop, JVM errors |
 | node: `df -h` | a full disk stops NiFi — keep ≥ 20 % free on data and log filesystems |
 
+**`500 java.net.SocketTimeoutException: timeout` from an API call** (e.g. `ABORT: record failed`). The node that
+received the request asked the other nodes and waited longer than `nifi.cluster.node.read.timeout` (default
+`5 secs`). The scripts retry such reads 6 times (`TIMEOUT_RETRIES`) and list controller services one process group
+at a time. If it still happens, raise the timeouts in the **staged** 2.12.0 config on every node before the window.
+The new version then starts with them:
+
+```bash
+sudo sed -i -E 's/^(nifi\.cluster\.node\.(connection|read)\.timeout)=.*/\1=30 secs/' /data/soft/nifi/nifi-2.12.0/conf/nifi.properties
+grep -E '^nifi\.cluster\.node\.(connection|read)\.timeout' /data/soft/nifi/nifi-2.12.0/conf/nifi.properties
+```
+
+Set the same in the running 2.0.0-M4 config too, followed by a rolling restart, only if `record` still fails. The
+first `record` runs before anything is stopped: when it fails, the cluster is untouched and you can simply re-run
+`upgrade`.
+
 ---
 
 **Tested vs not tested.** The scripts were tested end to end on a single node, including upgrade, rollback,

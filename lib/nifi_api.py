@@ -52,9 +52,16 @@ def not_ready(code, text):
     return code == 503 or (code == 409 and any(m in text.lower() for m in NOT_READY))
 
 
+# a cluster node replicates each request to all nodes and waits nifi.cluster.node.read.timeout (default 5 secs) for
+# their answers; a busy node answering late gives "500 java.net.SocketTimeoutException". Safe to retry for reads.
+def replication_timeout(code, text):
+    return code in (500, 502, 504) and ('timeout' in text.lower() or 'timed out' in text.lower())
+
+
 def call(method, path, body=None, retry=True):
     h = {'Content-Type': 'application/json'} if body is not None else {}
     deadline = time.time() + int(os.environ.get('READY_TIMEOUT', '600'))
+    timeouts = 0
     while True:
         t = token()
         if t:
@@ -70,6 +77,10 @@ def call(method, path, body=None, retry=True):
                 token(refresh=True); retry = False; continue
             if not_ready(e.code, text) and time.time() < deadline:
                 log('NiFi not ready (%s %s), retrying: %s' % (method, path, text[:100])); time.sleep(10); continue
+            if method == 'GET' and replication_timeout(e.code, text) and timeouts < int(os.environ.get('TIMEOUT_RETRIES', '6')):
+                timeouts += 1
+                log('slow cluster answer (%s %s -> %s), retry %d in 15 s: %s' % (method, path, e.code, timeouts, text[:100]))
+                time.sleep(15); continue
             raise HTTPFail(e.code, '%s %s -> %s %s' % (method, path, e.code, text))
 
 
@@ -101,7 +112,9 @@ def inventory():
     inv = {'version': call('GET', '/flow/about')['about']['version'], 'nodes': cluster_nodes(),
            'running_processors': [], 'running_ports': [], 'processors': 0, 'invalid': [], 'ghosts': [], 'versioned': {},
            'sources': []}
+    groups = []
     for gid, flow in walk():
+        groups.append(gid)
         for p in flow['processors']:
             c = p.get('component') or {}
             inv['processors'] += 1
@@ -121,7 +134,11 @@ def inventory():
             v = (g.get('component') or {}).get('versionControlInformation')
             if v:
                 inv['versioned'][g['id']] = {'flowId': v['flowId'], 'version': str(v['version']), 'state': v['state']}
-    svcs = call('GET', '/flow/process-groups/root/controller-services?includeAncestorGroups=false&includeDescendantGroups=true')['controllerServices']
+    # one group at a time: a single recursive listing of every service in a large flow can exceed the cluster's
+    # replication read timeout (500 SocketTimeoutException); each per-group answer is small
+    svcs = []
+    for gid in groups:
+        svcs += call('GET', '/flow/process-groups/%s/controller-services?includeAncestorGroups=false&includeDescendantGroups=false' % gid)['controllerServices']
     svcs += call('GET', '/flow/controller/controller-services')['controllerServices']
     inv['enabled_services'] = sorted({s['id'] for s in svcs if s['component']['state'] in ('ENABLED', 'ENABLING')})
     inv['running_reporting_tasks'] = [t['id'] for t in call('GET', '/flow/reporting-tasks')['reportingTasks'] if t['component']['state'] == 'RUNNING']
