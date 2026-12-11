@@ -70,9 +70,9 @@ both `serverAuth` and `clientAuth` in Extended Key Usage. A server-only certific
 
 Hostname verification checks the **SAN**, not the CN. If anything connects to `https://10.0.178.10:8443`, the IP must
 be in the SAN; if it connects by name, the name must be. If users reach the UI through a load balancer, add the
-LB's DNS name to every node's SAN (`-n`, §5) and to `nifi.web.proxy.host`, or terminate TLS on the LB. With
-the APISIX setup in [`../apisix/APISIX-LB.md`](../apisix/APISIX-LB.md), TLS terminates on APISIX, so the shared
-name is only required in the node SAN for the TCP passthrough option there. Having it anyway does no harm.
+LB's DNS name to every node's SAN (`-n`, §5) and to `nifi.web.proxy.host`, or terminate TLS on the LB. When TLS
+terminates on the LB (e.g. [`../apisix/apisix-nifi.py`](../apisix/apisix-nifi.py)), the shared name is only required
+in the node SAN for TCP passthrough or DNS round-robin. Having it anyway does no harm.
 
 ## 4. Identities: the DN string must match exactly
 

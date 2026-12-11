@@ -13,7 +13,8 @@ What it creates (ids prefixed with --id, default "nifi"):
   route     nifi-root   https://HOST/ -> 302 /nifi/ ; plain http on any path -> https
 
 Only the UI/REST API (nifi.web.https.port) goes through APISIX. Cluster protocol, load-balanced connections,
-site-to-site and ZooKeeper stay node-to-node. See APISIX-LB.md for the NiFi-side settings.
+site-to-site and ZooKeeper stay node-to-node. NiFi side: nifi.web.proxy.host=HOST,HOST:443 on every node and the
+OIDC callback https://HOST/nifi-api/access/oidc/callback in the identity provider.
 
 stdlib only. Admin key: --admin-key-file FILE or env APISIX_ADMIN_KEY (never on the command line).
 """
@@ -63,7 +64,7 @@ def objects(a):
         },
     }
     if not a.no_verify_upstream:
-        upstream['tls'] = {'verify': True}  # needs apisix.ssl.ssl_trusted_certificate = the NiFi CA (APISIX-LB.md)
+        upstream['tls'] = {'verify': True}  # needs apisix.ssl.ssl_trusted_certificate = the NiFi CA (config.yaml)
     proxy_headers = {'X-ProxyScheme': 'https', 'X-ProxyHost': host, 'X-ProxyPort': str(port),
                      'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': host_port, 'X-Forwarded-Port': str(port)}
     route = {
