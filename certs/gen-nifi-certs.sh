@@ -2,8 +2,12 @@
 # gen-nifi-certs.sh - private CA, per-node keystores, shared truststore and an admin client certificate
 # for a NiFi 2.x cluster (NiFi 2.x no longer ships the TLS Toolkit; this uses openssl + keytool).
 #
-# usage: gen-nifi-certs.sh [-o OUT_DIR] [-s "/C=VN/O=Example"] [-a ADMIN_CN] [-d DAYS] HOST:IP [HOST:IP ...]
+# usage: gen-nifi-certs.sh [-o OUT_DIR] [-s "/C=VN/O=Example"] [-a ADMIN_CN] [-d DAYS] [-n SAN ...] [-r] HOST:IP [HOST:IP ...]
 #   gen-nifi-certs.sh nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
+#   -n SAN  extra subjectAltName added to EVERY node certificate, repeatable: a shared/LB name, e.g.
+#           -n nifi-prod.mis.agribank.com.vn  (= DNS:...), -n DNS:other.example.com, -n IP:10.0.178.100
+#   -r      re-issue node certificates that already exist (e.g. to add a -n name); same CA and truststore,
+#           new keystore + password; the old node directories are moved to OUT/old/<timestamp>/
 #
 # Safe to re-run: the CA, the truststore and existing node/admin certificates are never overwritten,
 # so you can add a node later with the same CA. Delete a node's directory to re-issue it.
@@ -15,12 +19,22 @@
 set -euo pipefail
 
 OUT=./nifi-certs; SUBJ_PREFIX="/C=VN/O=Example";   # RDNs before CN (country first = conventional encoding)
- ADMIN_CN=nifi-admin; CERT_DAYS=825; CA_DAYS=3650
-while getopts "o:s:a:d:h" o; do
-  case $o in o) OUT=$OPTARG ;; s) SUBJ_PREFIX=$OPTARG ;; a) ADMIN_CN=$OPTARG ;; d) CERT_DAYS=$OPTARG ;; *) sed -n '2,15p' "$0"; exit 2 ;; esac
+ ADMIN_CN=nifi-admin; CERT_DAYS=825; CA_DAYS=3650; EXTRA_SAN=""; REISSUE=no
+usage() { sed -n '2,18p' "$0"; exit 2; }
+while getopts "o:s:a:d:n:rh" o; do
+  case $o in
+    o) OUT=$OPTARG ;; s) SUBJ_PREFIX=$OPTARG ;; a) ADMIN_CN=$OPTARG ;; d) CERT_DAYS=$OPTARG ;; r) REISSUE=yes ;;
+    n) case $OPTARG in
+         DNS:*|IP:*) san=$OPTARG ;;
+         *) san="DNS:$OPTARG" ;;
+       esac
+       [[ $san =~ ^(DNS:[A-Za-z0-9*]([A-Za-z0-9.-]*[A-Za-z0-9])?|IP:[0-9A-Fa-f.:]+)$ ]] || { echo "bad -n value '$OPTARG'"; exit 2; }
+       EXTRA_SAN="$EXTRA_SAN,$san" ;;
+    *) usage ;;
+  esac
 done
 shift $((OPTIND - 1))
-[ $# -ge 1 ] || { sed -n '2,15p' "$0"; exit 2; }
+[ $# -ge 1 ] || usage
 for e in "$@"; do [[ $e == *:* ]] || { echo "bad node '$e' (want HOST:IP)"; exit 2; }; done
 command -v openssl >/dev/null && command -v keytool >/dev/null || { echo "needs openssl and keytool (JDK)"; exit 1; }
 
@@ -54,13 +68,18 @@ sign() { # sign CSR CRT EXTFILE
 }
 
 # 3. node certificates: serverAuth (HTTPS, cluster protocol) + clientAuth (node-to-node requests) -----
+STAMP=$(date +%Y%m%d-%H%M%S)
 for e in "$@"; do
   host=${e%%:*}; ip=${e##*:}; d="nodes/$host"
-  if [ -f "$d/keystore.p12" ]; then echo "node $host: exists, skipped"; continue; fi
+  if [ -f "$d/keystore.p12" ]; then
+    if [ "$REISSUE" != yes ]; then echo "node $host: exists, skipped (-r re-issues it)"; continue; fi
+    mkdir -p "old/$STAMP" && mv "$d" "old/$STAMP/$host"
+    echo "node $host: old certificate moved to old/$STAMP/$host"
+  fi
   mkdir -p "$d"
   openssl req -newkey rsa:2048 -nodes -subj "$SUBJ_PREFIX/CN=$host" -keyout "$d/node.key" -out "$d/node.csr" 2>/dev/null
   printf '%s\n' "basicConstraints=CA:FALSE" "keyUsage=critical,digitalSignature,keyEncipherment" \
-    "extendedKeyUsage=serverAuth,clientAuth" "subjectAltName=DNS:$host,IP:$ip" > "$d/ext.cnf"
+    "extendedKeyUsage=serverAuth,clientAuth" "subjectAltName=DNS:$host,IP:$ip$EXTRA_SAN" > "$d/ext.cnf"
   sign "$d/node.csr" "$d/node.crt" "$d/ext.cnf"
   ks_pw=$(pw)
   openssl pkcs12 -export -name nifi-key -inkey "$d/node.key" -in "$d/node.crt" -certfile ca/ca.crt \
@@ -82,6 +101,7 @@ nifi.security.truststorePasswd=$TS_PW
 EOF
   rm -f "$d/node.csr" "$d/ext.cnf"
   echo "node $host ($ip): issued  DN=$(dn "$d/node.crt")"
+  echo "    SAN: $(openssl x509 -in "$d/node.crt" -noout -ext subjectAltName | tail -n +2 | sed 's/^ *//')"
 done
 
 # 4. admin client certificate: clientAuth only -----------------------------------------------------

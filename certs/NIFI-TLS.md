@@ -62,7 +62,7 @@ both `serverAuth` and `clientAuth` in Extended Key Usage. A server-only certific
 | | Node certificate | Admin client certificate |
 |---|---|---|
 | Subject DN | `CN=nifi-1.example.com, O=Example, C=VN` | `CN=nifi-admin, O=Example, C=VN` |
-| Subject Alternative Name | `DNS:nifi-1.example.com, IP:10.0.178.10` — **every name or IP that clients or other nodes use** | none needed |
+| Subject Alternative Name | `DNS:nifi-1.example.com, IP:10.0.178.10` — **every name or IP that clients or other nodes use**, plus any shared name given with `-n` (e.g. `DNS:nifi-prod.mis.agribank.com.vn`) | none needed |
 | Extended Key Usage | `serverAuth, clientAuth` | `clientAuth` |
 | Key Usage | `digitalSignature, keyEncipherment` | `digitalSignature` |
 | Key / validity | RSA 2048, 825 days | RSA 2048, 825 days |
@@ -70,7 +70,9 @@ both `serverAuth` and `clientAuth` in Extended Key Usage. A server-only certific
 
 Hostname verification checks the **SAN**, not the CN. If anything connects to `https://10.0.178.10:8443`, the IP must
 be in the SAN; if it connects by name, the name must be. If users reach the UI through a load balancer, add the
-LB's DNS name to every node's SAN and to `nifi.web.proxy.host` (or terminate TLS on the LB).
+LB's DNS name to every node's SAN (`-n`, §5) and to `nifi.web.proxy.host`, or terminate TLS on the LB. With
+the APISIX setup in [`../apisix/APISIX-LB.md`](../apisix/APISIX-LB.md), TLS terminates on APISIX, so the shared
+name is only required in the node SAN for the TCP passthrough option there. Having it anyway does no harm.
 
 ## 4. Identities: the DN string must match exactly
 
@@ -107,6 +109,17 @@ On a secure admin host (needs `openssl` and a JDK's `keytool`):
     nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
 ```
 
+Add a shared name (load balancer / DNS alias) to **every node certificate** with `-n`, repeatable. A bare name means
+`DNS:`; `IP:` adds an address (e.g. a virtual IP). The admin client certificate gets no SAN, since it is never a server:
+
+```bash
+./gen-nifi-certs.sh -o ./nifi-certs -s "/C=VN/O=Example" -a nifi-admin \
+    -n nifi-prod.mis.agribank.com.vn \
+    nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
+# each node prints e.g.:
+#   SAN: DNS:nifi-1.example.com, IP Address:10.0.178.10, DNS:nifi-prod.mis.agribank.com.vn
+```
+
 Output (all files mode 600 — **never commit them**):
 
 ```
@@ -125,6 +138,21 @@ nifi-certs/
 The script is safe to re-run. It reuses the CA and truststore, skips nodes that already exist, and prints a
 verification summary plus the `authorizers.xml` identity lines. To add a 4th node later, run it again with the new
 `host:ip`. To re-issue a certificate, delete that node's directory and run it again.
+
+**Add the name to certificates that are already deployed:** run the script again on the same output directory,
+with `-r` and the same node list. `-r` re-issues the existing node certificates. The CA, the truststore and the
+admin certificate stay as they are. The old node directories are moved to `nifi-certs/old/<timestamp>/`:
+
+```bash
+./gen-nifi-certs.sh -o ./nifi-certs -s "/C=VN/O=Example" -r -n nifi-prod.mis.agribank.com.vn \
+    nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
+```
+
+Use the same `-s` as the first run, so the DN, and with it the node identity in `authorizers.xml` and `users.xml`,
+doesn't change. Each new keystore has a **new password**. Deploy `keystore.p12` (§6.1) and update
+`nifi.security.keystorePasswd` and `keyPasswd` from the new `nifi-tls.properties` (§6.2) on each node, then restart
+the nodes one at a time. The truststore is unchanged, so the nodes keep trusting each other during the rolling
+restart.
 
 ## 6. Deploy to the 3 nodes
 
