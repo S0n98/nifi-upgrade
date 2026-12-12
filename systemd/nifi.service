@@ -42,11 +42,14 @@ SuccessExitStatus=143
 Restart=on-failure
 RestartSec=30
 
-# systemd ignores /etc/security/limits.conf, so set the limits here. NPROC counts every THREAD of the nifi user;
-# too low a value fails at startup with "OutOfMemoryError: unable to create native thread" (e.g. when many
-# load-balanced queues hold data). Also set vm.max_map_count=262144 (sysctl) on the node.
+# systemd ignores /etc/security/limits.conf, so set the limits here. NPROC counts every THREAD of the nifi user.
+# Seen in production (25k processors, many load-balanced queues): with LimitNPROC=10000 every node crashed at the end
+# of startup with "OutOfMemoryError: unable to create native thread" and systemd restarted it in a loop.
+# Also set vm.max_map_count=1048576 (sysctl, /etc/sysctl.d/90-nifi.conf): each thread needs memory maps, and the
+# RHEL default of 65530 caps a process at roughly 30k threads.
+# Existing unit with lower values: put these three lines in /etc/systemd/system/nifi.service.d/limits.conf instead.
 LimitNOFILE=1048576
-LimitNPROC=65536
+LimitNPROC=infinity
 TasksMax=infinity
 
 [Install]

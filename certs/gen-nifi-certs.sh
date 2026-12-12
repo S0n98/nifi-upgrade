@@ -3,9 +3,10 @@
 # for a NiFi 2.x cluster (NiFi 2.x no longer ships the TLS Toolkit; this uses openssl + keytool).
 #
 # usage: gen-nifi-certs.sh [-o OUT_DIR] [-s "/C=VN/O=Example"] [-a ADMIN_CN] [-d DAYS] [-n SAN ...] [-r] HOST:IP [HOST:IP ...]
-#   gen-nifi-certs.sh nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
+#   gen-nifi-certs.sh nifi-01.example.com:10.0.10.11 nifi-02.example.com:10.0.10.12 nifi-03.example.com:10.0.10.13
 #   -n SAN  extra subjectAltName added to EVERY node certificate, repeatable: a shared/LB name, e.g.
-#           -n nifi-prod.mis.agribank.com.vn  (= DNS:...), -n DNS:other.example.com, -n IP:10.0.178.100
+#           -n nifi.example.com  (= DNS:...), -n DNS:other.example.com, -n IP:10.0.10.100
+#   env NIFI_HTTPS_PORT=8001  port written to nifi-tls.properties (default 8443)
 #   -r      re-issue node certificates that already exist (e.g. to add a -n name); same CA and truststore,
 #           new keystore + password; the old node directories are moved to OUT/old/<timestamp>/
 #
@@ -20,7 +21,7 @@ set -euo pipefail
 
 OUT=./nifi-certs; SUBJ_PREFIX="/C=VN/O=Example";   # RDNs before CN (country first = conventional encoding)
  ADMIN_CN=nifi-admin; CERT_DAYS=825; CA_DAYS=3650; EXTRA_SAN=""; REISSUE=no
-usage() { sed -n '2,18p' "$0"; exit 2; }
+usage() { sed -n '2,19p' "$0"; exit 2; }
 while getopts "o:s:a:d:n:rh" o; do
   case $o in
     o) OUT=$OPTARG ;; s) SUBJ_PREFIX=$OPTARG ;; a) ADMIN_CN=$OPTARG ;; d) CERT_DAYS=$OPTARG ;; r) REISSUE=yes ;;
@@ -88,7 +89,7 @@ for e in "$@"; do
   cat > "$d/nifi-tls.properties" <<EOF
 # --- merge into conf/nifi.properties on $host ($ip) ---
 nifi.web.https.host=$host
-nifi.web.https.port=8443
+nifi.web.https.port=${NIFI_HTTPS_PORT:-8443}
 nifi.cluster.node.address=$host
 nifi.remote.input.host=$host
 nifi.security.keystore=./conf/keystore.p12

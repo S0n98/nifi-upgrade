@@ -36,7 +36,7 @@ NIFI_BASE=${NIFI_BASE:-/data/soft/nifi}; NIFI_LINK=${NIFI_LINK:-$NIFI_BASE/curre
 BACKUP_DIR=${BACKUP_DIR:-/data/backups/nifi}; SSH_USER=${SSH_USER:-root}; SSH_OPTS=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10}
 RUN_DIR=${RUN_DIR:-$HERE/runs/$(date +%Y%m%d)-$OLD_VERSION-to-$NEW_VERSION}
 mkdir -p "$RUN_DIR"
-export OLD_VERSION NEW_VERSION NIFI_API_URL NIFI_TOKEN NIFI_TOKEN_CMD NIFI_CLIENT_CERT NIFI_CLIENT_KEY NIFI_CA_CERT NIFI_INSECURE DRAIN_TIMEOUT DRAIN_SETTLE_POLLS START_TIMEOUT
+export OLD_VERSION NEW_VERSION NIFI_API_URL NIFI_TOKEN NIFI_TOKEN_CMD NIFI_CLIENT_CERT NIFI_CLIENT_KEY NIFI_CA_CERT NIFI_INSECURE DRAIN_TIMEOUT DRAIN_SETTLE_POLLS START_TIMEOUT TIMEOUT_RETRIES READY_TIMEOUT
 read -r -a NODE_LIST <<< "$NODES"
 REMOTE_AGENT=/tmp/nifi-node-upgrade.sh
 
@@ -84,7 +84,7 @@ EOF
     log "release: $DIST_ZIP (SHA-512 matches ${DIST_SHA512:+DIST_SHA512}${DIST_SHA512:-$DIST_ZIP.sha512})"
     DIST_SHA512=$want
   else
-    log "computing SHA-512 of $DIST_ZIP (no DIST_SHA512 / .sha512 given: trusting the operator's own check)"
+    log "release checksum check skipped (no DIST_SHA512 / .sha512): computing SHA-512 of $DIST_ZIP only to check the copies on the nodes"
     sum=$(sha512sum "$DIST_ZIP"); DIST_SHA512=${sum%% *}
     log "release: $DIST_ZIP sha512=${DIST_SHA512:0:16}... (nodes re-check it after the copy)"
   fi
@@ -175,6 +175,8 @@ EOF
   if [ -n "${ZK_BACKUP_CMD:-}" ]; then  # cluster-scoped component state lives in ZooKeeper, not in the node backups
     log "ZooKeeper backup: $ZK_BACKUP_CMD"
     bash -c "$ZK_BACKUP_CMD" >> "$RUN_DIR/zk-backup.log" 2>&1 || die "ZK backup failed - old version can be restarted with: systemctl start $SERVICE"
+  else
+    log "ZooKeeper backup skipped (ZK_BACKUP_CMD empty): a rollback restores node data only, not cluster-scope state in ZooKeeper"
   fi
   all_nodes backup || die "backup failed - old version can be restarted with: systemctl start $SERVICE"
   all_nodes patch-flow || die "patch-flow failed"

@@ -3,29 +3,35 @@
 Automation and runbook for upgrading an Apache NiFi cluster from **2.0.0-M4** to **2.12.0** with no data loss, and for
 moving versioned flows from **NiFi Registry** to the **GitLab Flow Registry Client** with their full version history.
 
-The full operating procedure (timeline, go/no-go criteria, rollback, known issues, test evidence) is in
-**[RUNBOOK.md](RUNBOOK.md)**. For an air-gapped RHEL 9 cluster, follow the checklist in
-**[UPGRADE-GUIDE-RHEL9.md](UPGRADE-GUIDE-RHEL9.md)**. This README covers what the project is and how to get started.
+- **[UPGRADE-GUIDE-RHEL9.md](UPGRADE-GUIDE-RHEL9.md)** — the operator checklist for an air-gapped 3-node RHEL 9
+  cluster, with every command, the cluster tuning a large flow needs, and a troubleshooting table of everything the
+  production run hit.
+- **[RUNBOOK.md](RUNBOOK.md)** — design, prerequisites, rollback, Registry → GitLab, problems found, test evidence.
+
+The docs use **example addresses** (`10.0.10.11`–`13`, `nifi.example.com`). Put real addresses only in
+`nifi-upgrade.conf`, which git ignores; this repository is public.
 
 ## What it does
 
-`nifi-upgrade.sh` runs from an admin host and drives every node over SSH:
+`nifi-upgrade.sh` runs from an admin host (node 1 works) and drives every node over SSH:
 
 | Step | Downtime | What happens |
 |---|---|---|
-| `preflight` | no | Read-only checks on every node: Java 21, disk space, sensitive key set, data stored outside the install directory, backup space, custom NARs, Python processors, and network needs (where the release zip comes from, and whether Python processors need pip). Cluster checks: all nodes connected, no ghost components. |
-| `stage` | no | Downloads 2.12.0, checks its SHA-512, unpacks it next to the old version and carries the configuration over. Writes a report of anything that needs a human decision. |
-| `upgrade` | **yes** | Records what is running, drains the queues, stops all nodes and backs each one up (optional ZooKeeper backup hook). Patches the flow for 2.12, switches the symlink and starts all nodes with nothing running. Then verifies that queued data, components, services, users, parameters and version control all survived. |
-| `verify` | – | Re-runs the post-start verification. |
+| `preflight` | no | Read-only checks on every node: Java 21 of the service, disk, sensitive key, data outside the install directory, backup space, SELinux labels, systemd thread limits, `vm.max_map_count`, cluster timeouts, flow election, ZooKeeper roots, NARs, Python processors. Cluster: all nodes connected, no ghost components. |
+| `stage` | no | Copies the release zip to every node (or downloads it), checks it, unpacks it next to the old version and carries the configuration over. Writes a report of anything that needs a human decision. |
+| `upgrade` | **yes** | Records what is running, drains the queues, stops all nodes, optional ZooKeeper backup, backs each node up. Patches the flow for 2.12, switches the symlink and starts all nodes with nothing running. Then verifies that queued data, components, services, users, parameters and version control survived. |
+| `verify` | – | Re-runs the post-start verification (use the same `RUN_DIR` after an interrupted upgrade). |
 | `resume` | – | Restarts exactly the components that were running before the upgrade. |
 | `finalize` | – | Restores normal auto-resume behaviour on every node. |
 | `rollback` | **yes** | Restores every node from its backup, switches back to the old version and restarts what was running. |
-| `status` | – | Shows the symlink target, service state and auto-resume setting on each node. |
+| `status` | – | Symlink target, service state and auto-resume setting on each node. |
 | `all` | **yes** | `preflight` → `stage` → `upgrade` → `resume` → `finalize`. |
 
-`migrate-registry-to-gitlab.py` runs after the upgrade, with no downtime. For each versioned flow, every NiFi Registry
-version becomes one git commit, keeping its original comment, author and date. The live process group then switches
-to the GitLab client.
+Two steps are optional and were skipped in the production run: the release SHA-512 check (leave `DIST_SHA512`
+empty, no `.sha512` file) and the ZooKeeper backup (leave `ZK_BACKUP_CMD` empty). Both are logged as skipped.
+
+`migrate-registry-to-gitlab.py` runs after the upgrade, with no downtime: every NiFi Registry version becomes one git
+commit with its original comment, author and date, and the live process group switches to the GitLab client.
 
 ## Layout
 
@@ -34,112 +40,88 @@ nifi-upgrade.sh                 orchestrator (run on the admin host)
 lib/nifi-node.sh                node agent, copied to each node over SSH
 lib/nifi_api.py                 NiFi REST helper: record, quiesce, wait-up, verify, resume
 migrate-registry-to-gitlab.py   NiFi Registry -> GitLab Flow Registry Client, with history
-nifi-upgrade.conf.example       configuration template for a 3-node cluster
+nifi-upgrade.conf.example       configuration template (example addresses, production layout)
 local-test.conf                 configuration used to test on a single host (NODES=local)
-RUNBOOK.md                      operating procedure and test evidence
+RUNBOOK.md                      design, procedure, rollback, problems found, test evidence
 UPGRADE-GUIDE-RHEL9.md          step-by-step offline upgrade of a 3-node RHEL 9 cluster (operator checklist)
-systemd/nifi.service            systemd unit for the /data layout (logs/pid in /data/soft/nifi/nifi-data)
-systemd/zookeeper.service       systemd unit for a ZooKeeper member on each NiFi node
-systemd/ZOOKEEPER-SYSTEMD.md    move a running ZooKeeper ensemble under systemd, one node at a time; start NiFi after it
-offline/prepare-offline-bundle.sh  optional: build an offline bundle on a machine with internet (zip + checks, Python RPMs/wheels)
-certs/gen-nifi-certs.sh         private CA, node keystores, truststore and admin client certificate
-certs/NIFI-TLS.md               how TLS works in a NiFi cluster; certificate setup, rotation, troubleshooting
+systemd/nifi.service            NiFi unit for the /data layout, with the thread limits a large flow needs
+systemd/zookeeper.service       ZooKeeper member on each NiFi node
+systemd/ZOOKEEPER-SYSTEMD.md    move a running ZooKeeper ensemble under systemd, one node at a time
+offline/prepare-offline-bundle.sh  optional: offline bundle (zip + checks, Python RPMs/wheels) built with internet
+certs/gen-nifi-certs.sh         private CA, node keystores (SAN = name + IP [+ shared names]), truststore, admin cert
+certs/NIFI-TLS.md               TLS in a NiFi cluster; certificate setup, rotation, troubleshooting
 ```
+
+## Production setup this was built for
+
+3 RHEL 9 nodes (~16 GB RAM, no internet) running NiFi and a ZooKeeper member each. Nodes advertise their **IP**
+(`nifi.web.https.host`, `nifi.cluster.node.address`), HTTPS on `8001`, cluster protocol `11443`, load balancing
+`6342`, site-to-site `8021`. People log in with GitLab OIDC through a load balancer name; the scripts use an admin
+client certificate. The flow is large — ~25,800 processors, ~4,300 process groups, 272 MB — which is what most of
+the production problems came from:
+
+- `LimitNPROC=10000` crashed every 2.12.0 node at startup (`unable to create native thread`) → `LimitNPROC=infinity`,
+  `vm.max_map_count=1048576`;
+- the 5 s cluster read timeout broke `record` and the UI → `30 secs`;
+- an empty `flow.election.max.candidates` added 5 minutes to every start → `3`;
+- renaming the hosts during the window broke the heartbeats → keep addresses stable, ZooKeeper by IP.
+
+Details and fixes: [RUNBOOK.md §7](RUNBOOK.md#7-problems-found), [guide Phase 3.7 and Phase 8](UPGRADE-GUIDE-RHEL9.md).
 
 ## TLS certificates
 
 NiFi 2.x no longer ships the TLS Toolkit. [`certs/gen-nifi-certs.sh`](certs/gen-nifi-certs.sh) creates a private CA,
 one keystore per node (SAN = hostname + IP, serverAuth + clientAuth), a shared truststore and an admin client
-certificate. Use the admin certificate for `nifi-upgrade.sh` automation.
+certificate. `-n` adds a shared name (e.g. the load balancer name) to every node certificate; `-r` re-issues
+existing node certificates with the same CA.
 
 ```bash
-certs/gen-nifi-certs.sh -o ./nifi-certs -s "/C=VN/O=Example" \
-    nifi-1.example.com:10.0.178.10 nifi-2.example.com:10.0.178.11 nifi-3.example.com:10.0.178.12
+certs/gen-nifi-certs.sh -o ./nifi-certs -s "/C=VN/O=Example" -n nifi.example.com \
+    nifi-01.example.com:10.0.10.11 nifi-02.example.com:10.0.10.12 nifi-03.example.com:10.0.10.13
 ```
 
-[`certs/NIFI-TLS.md`](certs/NIFI-TLS.md) explains where NiFi uses TLS, the exact identity strings for
-`authorizers.xml`, deployment, verification, renewal/rotation and troubleshooting. The output directory is ignored by
-git — never commit keys or passwords.
+The output directory is ignored by git — never commit keys or passwords.
 
 ## Does it need internet access?
 
-**No — not with the preparation below.** Nothing in the upgrade or the registry migration needs the public internet by
-design; only the items below reach out, and each has an offline alternative.
+No. Each item that would reach out has an offline alternative:
 
-| What reaches out | When | Offline / air-gapped alternative |
+| What reaches out | When | Offline alternative |
 |---|---|---|
-| NiFi 2.12.0 release zip (`DIST_URL`, e.g. downloads.apache.org) | `stage`, once per node | Already downloaded? Run with `-z /path/nifi-2.12.0-bin.zip` (or set `DIST_ZIP`): the zip is copied from the admin host to each node, and `DIST_SHA512` is optional (taken from `ZIP.sha512` or computed). Or put `nifi-2.12.0-bin.zip` in `STAGE_DIR` on each node beforehand. Nothing is fetched to check it |
-| Release signature check (`.asc` + Apache `KEYS`) | before the change | Do it on any connected machine, then carry the zip and its SHA-512 across |
-| `pip install` of **Python processor dependencies** | first start of 2.12.0 | Only for Python processors that declare dependencies (`requirements.txt` or `ProcessorDetails.dependencies`). NiFi caches them in `nifi.python.working.directory` (default `./work/python`, i.e. inside the install dir, so a new version re-installs). Either externalize that directory before the upgrade, or point pip at an internal mirror (`/etc/pip.conf`; `UV_INDEX_URL` if `uv` is installed — NiFi prefers it). `preflight` warns when this applies |
-| OS packages (Java 21, python3, unzip) | before the change | Internal package mirror |
-| OIDC identity provider | NiFi start + every login | Internal IdP (e.g. self-hosted GitLab) — NiFi must reach its discovery/JWKS URLs at startup |
-| Registry → GitLab migration | after the upgrade | Internal only: admin host → NiFi API; NiFi → NiFi Registry and GitLab; the tool → GitLab API (only to create bucket directories). Needs outbound HTTPS only if your GitLab is gitlab.com |
+| NiFi 2.12.0 release zip | `stage` | `-z /path/nifi-2.12.0-bin.zip` or `DIST_ZIP`: copied from the admin host to every node |
+| Release checksum / signature | before the change | on any connected machine (optional) |
+| Extra NARs (Hadoop, Parquet) | after `stage` | download from Maven Central elsewhere, copy into `nifi-2.12.0/extensions/` |
+| `pip install` for Python processor dependencies | first start of 2.12.0 | local wheel directory via `/etc/pip.conf`, or externalized `nifi.python.working.directory` |
+| OS packages (Java 21, python3.12, unzip) | before the change | internal mirror or the offline bundle |
+| OIDC identity provider | every start and login | internal GitLab |
 
-The admin-host scripts use the Python standard library only — no `pip`.
-
-## Requirements
-
-- **Admin host:** bash, python3 (standard library only), and SSH to every node as a user with passwordless sudo.
-- **Nodes:** Java 21, python3 and unzip. NiFi runs as a systemd service ([`systemd/nifi.service`](systemd/nifi.service))
-  from `/data/soft/nifi/current` → `/data/soft/nifi/nifi-<version>`, with data, logs and pid in `/data/soft/nifi/nifi-data`
-  (layout: [UPGRADE-GUIDE-RHEL9.md, Phase 0](UPGRADE-GUIDE-RHEL9.md#phase-0--install-layout-under-datasoftnifi-and-the-systemd-unit)). Every repository, state, flow and auth file lives **outside** the install directory
-  (`preflight` enforces this).
-- **API credentials:** an admin client certificate (`NIFI_CLIENT_CERT` / `NIFI_CLIENT_KEY`), or a command that
-  prints a bearer token (`NIFI_TOKEN_CMD`).
+The admin-host scripts use the Python standard library only.
 
 ## Quick start
 
 ```bash
-cp nifi-upgrade.conf.example nifi-upgrade.conf     # set NODES, NIFI_API_URL, DIST_ZIP (or DIST_URL + DIST_SHA512), auth, backup dir
-./nifi-upgrade.sh -c nifi-upgrade.conf preflight
-./nifi-upgrade.sh -c nifi-upgrade.conf stage       # then review /data/soft/nifi/upgrade-report-*.txt on every node
-# zip already on the admin host and not in the config: add  -z /path/nifi-2.12.0-bin.zip  to preflight and stage
+cp nifi-upgrade.conf.example nifi-upgrade.conf     # NODES, NIFI_API_URL, DIST_ZIP, certificates, backup dir
+./nifi-upgrade.sh -c nifi-upgrade.conf preflight   # fix every limit / timeout WARN before the window
+./nifi-upgrade.sh -c nifi-upgrade.conf stage       # then review the upgrade report on every node
 
 # maintenance window
 ./nifi-upgrade.sh -c nifi-upgrade.conf upgrade     # stops at VERIFY PASSED, with everything still stopped
 ./nifi-upgrade.sh -c nifi-upgrade.conf resume
 ./nifi-upgrade.sh -c nifi-upgrade.conf finalize
 
+# interrupted after the switch: fix, then continue in the same run directory
+RUN_DIR=$PWD/runs/<date>-2.0.0-M4-to-2.12.0 ./nifi-upgrade.sh -c nifi-upgrade.conf verify
+
 # if needed
 ./nifi-upgrade.sh -c nifi-upgrade.conf rollback
 ```
 
-Registry migration (after the upgrade):
-
-```bash
-./migrate-registry-to-gitlab.py --source-client <nifi-registry-client> --target-client <gitlab-client> \
-    --gitlab-url https://gitlab.example.com --gitlab-project nifi/nifi-flows \
-    --gitlab-token-file token.env --dry-run          # then without --dry-run
-```
-
 Run logs and the recorded baseline are written to `runs/<date>-<old>-to-<new>/`, which git ignores.
-
-## 2.0.0-M4 → 2.12.0 issues this handles
-
-- Python processors are renamed from `python.<Name>` to `<Name>`. Without a fix to the saved flow they load as ghost
-  components.
-- The 2.12 `nifi.properties` ships `nifi.python.command` commented out. The setting is carried over so Python
-  processors keep working.
-- Starting with auto-resume off also leaves controller services disabled. Verification re-enables them first.
-- Keys that 2.12 removed from `nifi.properties` and `bootstrap.conf` are reported for review rather than copied.
-
-Upgrade issues the scripts **don't** fix are listed in [RUNBOOK.md](RUNBOOK.md#7-problems-found-while-testing):
-- 2.12 renames many processor property keys, so API scripts that set them need updating.
-- `/nifi-api/access/config` now returns 401, so health checks that use it need changing.
-
-## Tested
-
-Tested on a single node (`NODES=local`):
-- NiFi 2.0.0-M4 secured with GitLab CE OIDC, 50 test flows and 130 FlowFiles held in queues.
-- NiFi Registry 2.0.0-M4 with 63 flow versions.
-- Upgrade, rollback, re-upgrade and the GitLab migration all verified with no data loss.
-
-**Not yet tested:** a real multi-node cluster, external ZooKeeper (including the backup hook), client-certificate
-authentication, and large repositories. Rehearse on staging before production — see
-[RUNBOOK.md §8](RUNBOOK.md#8-test-evidence-single-node-2026-10-02).
 
 ## Safety notes
 
 - The scripts never `kill -9` NiFi. Each backup is verified with a checksum before a rollback uses it.
+- A failed first `record` changes nothing; it is safe to re-run `upgrade`.
 - Rollback moves the data the new version touched to `*.failed-<version>-<timestamp>` instead of deleting it.
-- Keep secrets out of this repository. `.gitignore` excludes `nifi-upgrade.conf`, `*.env` and token files.
+- Keep secrets and real addresses out of this repository. `.gitignore` excludes `nifi-upgrade.conf`, `*.env`,
+  token files and generated certificates.

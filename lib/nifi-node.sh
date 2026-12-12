@@ -18,6 +18,10 @@ die()  { log "ERROR: $*"; exit 1; }
 prop() { # prop FILE KEY -> value of KEY in a .properties file
   grep -E "^${2//./\\.}=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
+secs() { # secs "30 secs" -> 30 (NiFi time period; minutes and milliseconds converted)
+  local n u; n=$(echo "$1" | tr -dc '0-9 ' | awk '{print $1}'); u=$(echo "$1" | tr -d '0-9 ' | tr 'A-Z' 'a-z')
+  case "$u" in min*) echo $((${n:-0} * 60)) ;; ms|mil*) echo $((${n:-0} / 1000)) ;; *) echo "${n:-}" ;; esac
+}
 abspath() { # resolve a NiFi path (relative paths are relative to NIFI_HOME)
   case "$2" in /*) echo "$2" ;; *) echo "$1/${2#./}" ;; esac
 }
@@ -75,9 +79,9 @@ cmd_preflight() {
   np=$(systemctl show -p LimitNPROC --value "$SERVICE" 2>/dev/null); nf=$(systemctl show -p LimitNOFILE --value "$SERVICE" 2>/dev/null)
   mm=$(sysctl -n vm.max_map_count 2>/dev/null || echo 0)
   { [ "$np" = infinity ] || [ "${np:-0}" -ge 65536 ]; } && log "ok   LimitNPROC=$np" \
-    || log "WARN $SERVICE LimitNPROC=${np:-unset} (< 65536): risk of 'unable to create native thread' - see systemd/nifi.service"
+    || log "WARN $SERVICE LimitNPROC=${np:-unset} (< 65536): risk of 'unable to create native thread' at startup - set LimitNPROC=infinity (systemd/nifi.service)"
   { [ "$nf" = infinity ] || [ "${nf:-0}" -ge 50000 ]; } && log "ok   LimitNOFILE=$nf" || log "WARN $SERVICE LimitNOFILE=${nf:-unset} (< 50000)"
-  [ "$mm" -ge 262144 ] && log "ok   vm.max_map_count=$mm" || log "WARN vm.max_map_count=$mm (< 262144) - set it in /etc/sysctl.d/90-nifi.conf"
+  [ "$mm" -ge 262144 ] && log "ok   vm.max_map_count=$mm" || log "WARN vm.max_map_count=$mm (< 262144) - set 1048576 in /etc/sysctl.d/90-nifi.conf"
   # check the java NiFi really runs with: nifi.sh uses JAVA_HOME (systemd unit, else nifi-env.sh), and only falls back
   # to `java` on PATH - which may be an older system default (e.g. Java 11) that NiFi never uses
   local jh java src jv
@@ -148,7 +152,27 @@ cmd_preflight() {
   if [ "${BACKUP_COMPRESS:-gzip}" = zstd ] && ! command -v zstd >/dev/null; then
     log "FAIL BACKUP_COMPRESS=zstd but zstd is not installed (use gzip or install zstd)"; rc=1
   fi
-  [ "$(prop "$OLD_HOME/conf/nifi.properties" nifi.cluster.is.node)" = "true" ] && log "INFO clustered node, ZK: $(prop "$OLD_HOME/conf/nifi.properties" nifi.zookeeper.connect.string)"
+  if [ "$(prop "$OLD_HOME/conf/nifi.properties" nifi.cluster.is.node)" = "true" ]; then
+    local np2="$OLD_HOME/conf/nifi.properties" k t zkr smr
+    log "INFO clustered node, ZK: $(prop "$np2" nifi.zookeeper.connect.string) root $(prop "$np2" nifi.zookeeper.root.node)"
+    # large flows: the node that receives an API/UI request waits this long for the other nodes (default 5 secs)
+    for k in nifi.cluster.node.connection.timeout nifi.cluster.node.read.timeout; do
+      t=$(secs "$(prop "$np2" $k)")
+      [ "${t:-5}" -ge 30 ] && log "ok   $k=$(prop "$np2" $k)" || log "WARN $k=$(prop "$np2" $k) (< 30 secs): large flows time out (SocketTimeoutException) - set 30-60 secs"
+    done
+    [ -n "$(prop "$np2" nifi.cluster.flow.election.max.candidates)" ] && log "ok   flow election max.candidates=$(prop "$np2" nifi.cluster.flow.election.max.candidates)" \
+      || log "WARN nifi.cluster.flow.election.max.candidates is empty: every cluster start waits flow.election.max.wait.time ($(prop "$np2" nifi.cluster.flow.election.max.wait.time)) - set it to the node count"
+    # cluster-scope component state is kept under the ZK root of the zk-provider: must be the same root on every node
+    zkr=$(prop "$np2" nifi.zookeeper.root.node)
+    smr=$(python3 - "$OLD_HOME/conf/state-management.xml" <<'PYEOF'
+import re, sys
+x = re.sub(r'<!--.*?-->', '', open(sys.argv[1]).read(), flags=re.S)
+m = re.search(r'<cluster-provider>.*?<property name="Root Node">([^<]*)</property>', x, re.S)
+print(m.group(1).strip() if m else '')
+PYEOF
+)
+    log "INFO ZK roots: election ${zkr:-/nifi} (nifi.properties), cluster state ${smr:-?} (state-management.xml) - must be identical on all nodes"
+  fi
   [ $rc -eq 0 ] && log "preflight PASSED" || log "preflight FAILED"
   return $rc
 }

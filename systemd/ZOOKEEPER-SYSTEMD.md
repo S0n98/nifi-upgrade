@@ -1,15 +1,15 @@
 # ZooKeeper as a systemd service on the NiFi nodes (RHEL 9)
 
-ZooKeeper runs on the same 3 hosts as NiFi: one ensemble member per node (10.0.178.10/.11/.12). This guide moves
+ZooKeeper runs on the same 3 hosts as NiFi: one ensemble member per node (10.0.10.11/.11/.12). This guide moves
 a ZooKeeper that is already installed and running (started by hand with `zkServer.sh start`) under systemd, with
 [`zookeeper.service`](zookeeper.service), and starts NiFi after it.
 
 ```
-nifi-1 (10.0.178.10)          nifi-2 (10.0.178.11)          nifi-3 (10.0.178.12)
+nifi-01 (10.0.10.11)          nifi-02 (10.0.10.12)          nifi-03 (10.0.10.13)
   nifi.service  ──┐             nifi.service  ──┐             nifi.service  ──┐
   zookeeper.service  myid=1     zookeeper.service  myid=2     zookeeper.service  myid=3
         └────────── 2888 (followers ↔ leader) / 3888 (leader election) ──────────┘
-NiFi: nifi.zookeeper.connect.string=10.0.178.10:2181,10.0.178.11:2181,10.0.178.12:2181
+NiFi: nifi.zookeeper.connect.string=10.0.10.11:2181,10.0.10.12:2181,10.0.10.13:2181
 ```
 
 **Quorum rule:** the ensemble works while 2 of 3 members are up. Do every step below on **one node at a time**,
@@ -60,7 +60,10 @@ grep -E '^nifi\.(state\.management\.embedded\.zookeeper\.start|zookeeper\.connec
 
 ## 2. Check `zoo.cfg` (every node)
 
-The three files must have the same `server.N` lines. Each host's `myid` holds its own N. Recommended content:
+The three files must have the same `server.N` lines. Each host's `myid` holds its own N. **Use IPs in the
+`server.N` lines**, not hostnames: in the production run the hosts were renamed while `zoo.cfg` still named the old
+hosts, which is fragile and was part of a long outage. With IPs, ZooKeeper doesn't care about names. If there is a
+`dynamicConfigFile=` line, the `server.N` lines live in that file instead. Recommended content:
 
 ```properties
 tickTime=2000
@@ -69,9 +72,12 @@ syncLimit=5
 clientPort=2181
 dataDir=/data/soft/zookeeper/zk-data/data
 dataLogDir=/data/soft/zookeeper/zk-data/datalog
-server.1=10.0.178.10:2888:3888
-server.2=10.0.178.11:2888:3888
-server.3=10.0.178.12:2888:3888
+server.1=10.0.10.11:2888:3888
+server.2=10.0.10.12:2888:3888
+server.3=10.0.10.13:2888:3888
+# listen on all addresses of this host: if its own name resolves to 127.0.0.1 (a common /etc/hosts line), the
+# member would otherwise bind loopback only and the others can't reach it
+quorumListenOnAllIPs=true
 # keep 5 snapshots, purge every 24 h (otherwise dataDir grows without limit)
 autopurge.snapRetainCount=5
 autopurge.purgeInterval=24
@@ -128,7 +134,7 @@ ensemble works today. Otherwise:
 ```bash
 # a zone that only the 3 nodes fall into, with the ZooKeeper ports open
 sudo firewall-cmd --permanent --new-zone=zk
-for ip in 10.0.178.10 10.0.178.11 10.0.178.12; do sudo firewall-cmd --permanent --zone=zk --add-source=$ip; done
+for ip in 10.0.10.11 10.0.10.12 10.0.10.13; do sudo firewall-cmd --permanent --zone=zk --add-source=$ip; done
 sudo firewall-cmd --permanent --zone=zk --add-port=2181/tcp --add-port=2888/tcp --add-port=3888/tcp
 sudo firewall-cmd --reload && sudo firewall-cmd --zone=zk --list-all
 ```
@@ -175,10 +181,10 @@ NiFi. NiFi tolerates a single ZooKeeper member being down, because its connect s
 Find out which node is the leader:
 
 ```bash
-for ip in 10.0.178.10 10.0.178.11 10.0.178.12; do
-  echo -n "$ip "; ssh ops@$ip "echo srvr | timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181; cat >&3; cat <&3' | grep Mode"
+for ip in 10.0.10.11 10.0.10.12 10.0.10.13; do
+  echo -n "$ip "; ssh nifi@$ip "echo srvr | timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181; cat >&3; cat <&3' | grep Mode"
 done
-# 10.0.178.10 Mode: follower    10.0.178.11 Mode: leader    10.0.178.12 Mode: follower
+# 10.0.10.11 Mode: follower    10.0.10.12 Mode: leader    10.0.10.13 Mode: follower
 ```
 
 `nc` works too if installed: `echo srvr | nc 127.0.0.1 2181`. Then on each node in turn, followers first:
@@ -211,7 +217,8 @@ After all 3 nodes: exactly one `Mode: leader` and two `Mode: follower`. Then che
 cluster:
 
 ```bash
-/data/soft/zookeeper/current/bin/zkCli.sh -server 127.0.0.1:2181 ls /nifi       # [components, leaders] (root from nifi.zookeeper.root.node)
+ZK_ROOT=$(grep -oP '^nifi\.zookeeper\.root\.node=\K.*' /data/soft/nifi/current/conf/nifi.properties)   # often not /nifi
+/data/soft/zookeeper/current/bin/zkCli.sh -server 127.0.0.1:2181 ls "$ZK_ROOT"   # [components, leaders]
 grep -iE 'zookeeper|coordinator' /data/soft/nifi/nifi-data/logs/nifi-app.log | tail -5
 ```
 
@@ -242,7 +249,7 @@ NiFi nodes are stopped, so nothing writes to ZooKeeper. Every member holds the s
 enough:
 
 ```bash
-ZK_BACKUP_CMD='ssh ops@10.0.178.10 "sudo tar -czf /data/backups/zk-pre-nifi-2.12.0.tgz -C /data/soft/zookeeper/zk-data data datalog"'
+ZK_BACKUP_CMD='ssh nifi@10.0.10.11 "sudo tar -czf /data/backups/zk-pre-nifi-2.12.0.tgz -C /data/soft/zookeeper/zk-data data datalog"'
 ```
 
 ---
@@ -259,3 +266,5 @@ ZK_BACKUP_CMD='ssh ops@10.0.178.10 "sudo tar -czf /data/backups/zk-pre-nifi-2.12
 | member stays `Mode: standalone` or `not currently serving` | `server.N` lines differ, firewall on 2888/3888, or no quorum | compare `zoo.cfg` on the 3 nodes; `ss -tlnp \| grep -E '2888\|3888'` (2888 listens on the leader only) |
 | `srvr is not executed because it is not in the whitelist` | 4lw whitelist | `4lw.commands.whitelist=srvr,ruok,mntr` |
 | `systemctl stop zookeeper` also stopped NiFi | drop-in uses `Requires`/`BindsTo` | `Wants` + `After` (§4) |
+| after a host rename: members can't find each other, or NiFi heartbeats go to the old name | `server.N` by hostname; stale NiFi election entries | `server.N` by IP + `quorumListenOnAllIPs=true`, restart members one at a time; with NiFi stopped on all nodes `zkCli.sh deleteall "$ZK_ROOT/leaders"` (only `leaders`) |
+| still started by hand (`zkServer.sh start`) | not under systemd yet | restart as the same user: `sudo -u <zk-user> bin/zkServer.sh stop && ... start`; never as root (root-owned files break the next start). A manual start does not survive a reboot — do §4–§5 |
