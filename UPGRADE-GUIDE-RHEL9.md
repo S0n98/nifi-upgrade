@@ -627,7 +627,10 @@ Not undone by a rollback: data already delivered by 2.12, and commits already pu
 **`500 java.net.SocketTimeoutException: timeout` from an API call** (e.g. `ABORT: record failed`). The node that
 received the request asked the other nodes and waited longer than `nifi.cluster.node.read.timeout` (default
 `5 secs`). The scripts retry such reads 6 times (`TIMEOUT_RETRIES`) and list controller services one process group
-at a time. If it still happens, raise the timeouts in the **staged** 2.12.0 config on every node before the window.
+at a time. When a group's listing still times out, `record` fetches that group's referenced services one by one. A
+service that doesn't answer even on its own is printed as `ERROR these controller services do not answer ...` with
+its id and the processor that uses it: that service is the slow part (an external system it can't reach, DNS,
+Kerberos). Fix or disable it, then re-run. If it still happens, raise the timeouts in the **staged** 2.12.0 config on every node before the window.
 The new version then starts with them:
 
 ```bash

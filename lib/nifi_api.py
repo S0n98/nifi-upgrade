@@ -58,10 +58,11 @@ def replication_timeout(code, text):
     return code in (500, 502, 504) and ('timeout' in text.lower() or 'timed out' in text.lower())
 
 
-def call(method, path, body=None, retry=True):
+def call(method, path, body=None, retry=True, timeout_retries=None):
     h = {'Content-Type': 'application/json'} if body is not None else {}
     deadline = time.time() + int(os.environ.get('READY_TIMEOUT', '600'))
     timeouts = 0
+    max_timeouts = int(os.environ.get('TIMEOUT_RETRIES', '6')) if timeout_retries is None else timeout_retries
     while True:
         t = token()
         if t:
@@ -77,7 +78,7 @@ def call(method, path, body=None, retry=True):
                 token(refresh=True); retry = False; continue
             if not_ready(e.code, text) and time.time() < deadline:
                 log('NiFi not ready (%s %s), retrying: %s' % (method, path, text[:100])); time.sleep(10); continue
-            if method == 'GET' and replication_timeout(e.code, text) and timeouts < int(os.environ.get('TIMEOUT_RETRIES', '6')):
+            if method == 'GET' and replication_timeout(e.code, text) and timeouts < max_timeouts:
                 timeouts += 1
                 log('slow cluster answer (%s %s -> %s), retry %d in 15 s: %s' % (method, path, e.code, timeouts, text[:100]))
                 time.sleep(15); continue
@@ -112,11 +113,16 @@ def inventory():
     inv = {'version': call('GET', '/flow/about')['about']['version'], 'nodes': cluster_nodes(),
            'running_processors': [], 'running_ports': [], 'processors': 0, 'invalid': [], 'ghosts': [], 'versioned': {},
            'sources': []}
-    groups = []
+    groups, refs = [], {}  # refs: controller service id -> 'processor name (id)' that references it
     for gid, flow in walk():
         groups.append(gid)
         for p in flow['processors']:
             c = p.get('component') or {}
+            cfg = c.get('config') or {}
+            for k, d in (cfg.get('descriptors') or {}).items():
+                v = (cfg.get('properties') or {}).get(k)
+                if d.get('identifiesControllerService') and v:
+                    refs.setdefault(v, '%s (%s)' % (c.get('name'), p['id']))
             inv['processors'] += 1
             if c.get('state') == 'RUNNING':
                 inv['running_processors'].append(p['id'])
@@ -136,10 +142,18 @@ def inventory():
                 inv['versioned'][g['id']] = {'flowId': v['flowId'], 'version': str(v['version']), 'state': v['state']}
     # one group at a time: a single recursive listing of every service in a large flow can exceed the cluster's
     # replication read timeout (500 SocketTimeoutException); each per-group answer is small
-    svcs = []
+    svcs, failed = [], []
     for gid in groups:
-        svcs += call('GET', '/flow/process-groups/%s/controller-services?includeAncestorGroups=false&includeDescendantGroups=false' % gid)['controllerServices']
+        try:
+            svcs += call('GET', '/flow/process-groups/%s/controller-services?includeAncestorGroups=false&includeDescendantGroups=false' % gid,
+                         timeout_retries=1)['controllerServices']
+        except HTTPFail as e:
+            if not replication_timeout(e.code, str(e)):
+                raise
+            failed.append(gid)
     svcs += call('GET', '/flow/controller/controller-services')['controllerServices']
+    if failed:
+        svcs += services_one_by_one(failed, refs, {x['id'] for x in svcs})
     inv['enabled_services'] = sorted({s['id'] for s in svcs if s['component']['state'] in ('ENABLED', 'ENABLING')})
     inv['running_reporting_tasks'] = [t['id'] for t in call('GET', '/flow/reporting-tasks')['reportingTasks'] if t['component']['state'] == 'RUNNING']
     inv['registry_clients'] = sorted(r['component']['name'] for r in call('GET', '/flow/registries')['registries'])
@@ -148,6 +162,42 @@ def inventory():
     inv['parameter_contexts'] = sorted(c['component']['name'] for c in call('GET', '/flow/parameter-contexts')['parameterContexts'])
     inv['users'] = sorted(u['component']['identity'] for u in call('GET', '/tenants/users')['users'])
     return inv
+
+
+def services_one_by_one(failed, refs, seen):
+    """Fallback for groups whose service listing times out: fetch the services that processors (and, transitively,
+    other services) reference one at a time. A service that doesn't answer on its own is the slow one: name it."""
+    log('WARN service listing timed out for %d group(s) %s; fetching referenced services one by one' % (len(failed), failed))
+    out, slow, todo = [], [], [i for i in refs if i not in seen]
+    while todo:
+        sid = todo.pop()
+        if sid in seen:
+            continue
+        seen.add(sid)
+        try:
+            s = call('GET', '/controller-services/' + sid, timeout_retries=1)
+        except HTTPFail as e:
+            if e.code == 404:
+                continue
+            slow.append('%s (referenced by %s): %s' % (sid, refs.get(sid, 'another service'), str(e)[-80:]))
+            continue
+        out.append(s)
+        cfg = s['component']
+        for k, d in (cfg.get('descriptors') or {}).items():
+            v = (cfg.get('properties') or {}).get(k)
+            if d.get('identifiesControllerService') and v and v not in seen:
+                refs.setdefault(v, 'service %s (%s)' % (cfg.get('name'), sid)); todo.append(v)
+    for x in out:
+        if x['component'].get('parentGroupId') in failed:
+            log('  %s %s (%s) %s' % (x['component']['state'], x['component']['name'], x['id'], x['component']['type'].rsplit('.', 1)[-1]))
+    if slow:
+        log('ERROR these controller services do not answer within the cluster timeout - check them in the UI '
+            '(external system unreachable? DNS? Kerberos?) and on the nodes (thread dump):')
+        for x in slow:
+            log('  ' + x)
+        raise HTTPFail(500, 'controller services not answering: %d' % len(slow))
+    log('WARN services in those groups that nothing references are not recorded (resume will not re-enable them)')
+    return out
 
 
 def cmd_record(out):
