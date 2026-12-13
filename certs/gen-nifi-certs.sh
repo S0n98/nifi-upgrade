@@ -69,6 +69,9 @@ sign() { # sign CSR CRT EXTFILE
 }
 
 # 3. node certificates: serverAuth (HTTPS, cluster protocol) + clientAuth (node-to-node requests) -----
+# The IP is in the SAN twice: as IP: (HTTPS clients) and as DNS: because the 2.x load-balance server matches the
+# sender's DNS SANs against the cluster node addresses; with IP node addresses an IP: entry alone is rejected
+# ("Peer Certificate Identities [...] not authorized for Load Balancing").
 STAMP=$(date +%Y%m%d-%H%M%S)
 for e in "$@"; do
   host=${e%%:*}; ip=${e##*:}; d="nodes/$host"
@@ -80,7 +83,7 @@ for e in "$@"; do
   mkdir -p "$d"
   openssl req -newkey rsa:2048 -nodes -subj "$SUBJ_PREFIX/CN=$host" -keyout "$d/node.key" -out "$d/node.csr" 2>/dev/null
   printf '%s\n' "basicConstraints=CA:FALSE" "keyUsage=critical,digitalSignature,keyEncipherment" \
-    "extendedKeyUsage=serverAuth,clientAuth" "subjectAltName=DNS:$host,IP:$ip$EXTRA_SAN" > "$d/ext.cnf"
+    "extendedKeyUsage=serverAuth,clientAuth" "subjectAltName=DNS:$host,IP:$ip,DNS:$ip$EXTRA_SAN" > "$d/ext.cnf"
   sign "$d/node.csr" "$d/node.crt" "$d/ext.cnf"
   ks_pw=$(pw)
   openssl pkcs12 -export -name nifi-key -inkey "$d/node.key" -in "$d/node.crt" -certfile ca/ca.crt \

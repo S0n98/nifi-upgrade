@@ -286,6 +286,7 @@ Settings for [`nifi-upgrade.sh`](../nifi-upgrade.sh) automation:
 | Works by IP but not by name (or the reverse) | DNS / `/etc/hosts` differs between nodes or clients | Make names resolve identically everywhere |
 | Heartbeats fail after a host rename: `No subject alternative DNS name matching <old-name>` | the coordinator address in ZooKeeper (or a config) still has the old name, the new certificates don't | keep node addresses stable; if renamed, see UPGRADE-GUIDE-RHEL9.md Phase 8 |
 | UI: `WebClientServiceException: Request execution failed ... https://<node>:8001/...` | the node you use could not get an answer from another node: certificate SAN lacks the address, node down, or answer slower than `nifi.cluster.node.read.timeout` | the `Caused by` in `nifi-app.log` tells which; the SAN must contain the announced address |
+| `Peer Certificate Identities [<name>, ...] not authorized for Load Balancing` (sender: `EOFException ... Protocol Version Acknowledgment`) | the load-balance server matches the sender certificate's **DNS** SANs against the cluster node addresses; with IP node addresses an `IP:` SAN does not count | re-issue node certificates with `gen-nifi-certs.sh -r` (adds `DNS:<ip>`), or use host names as node addresses |
 | `The request contained an invalid host header` | the name typed in the browser is not in `nifi.web.proxy.host` (nor the node's own `https.host`) | add `name:port` to `nifi.web.proxy.host` on every node |
 
 ## 10. Security checklist
