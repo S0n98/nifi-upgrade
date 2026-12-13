@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # prepare-offline-bundle.sh - run on a machine WITH internet access; produces one tarball to carry into the
-# air-gapped network for the NiFi 2.0.0-M4 -> 2.12.0 upgrade.
+# air-gapped network for a NiFi upgrade (nifi-2.12/: 2.0.0-M4 -> 2.12.0, nifi-2.13/: 2.12.0 -> 2.13.0).
 #
 # usage: prepare-offline-bundle.sh [options]
-#   -v VERSION        NiFi version (default 2.12.0)
+#   -v VERSION        NiFi version (default 2.13.0)
 #   -o DIR            output directory (default ./nifi-offline-bundle-VERSION)
 #   -p                also download python3.12 RPMs + deps (must run on RHEL 9 with dnf + subscription);
-#                     needed only if your flows use Python processors (NiFi 2.12 needs Python 3.10-3.12, RHEL 9 has 3.9)
+#                     needed only if your flows use Python processors (NiFi 2.x needs Python 3.10-3.12, RHEL 9 has 3.9)
 #   -r REQ_FILE       also download wheels for Python processor dependencies (requirements.txt), may repeat
 #   -a ARTIFACT       Apache artifact name to fetch instead of nifi-VERSION-bin.zip (testing only)
 #   -n                no tarball, leave the directory only
@@ -15,11 +15,11 @@
 #   nifi/nifi-VERSION-bin.zip (+ .sha512 .asc KEYS)   verified: SHA-512 always, PGP signature when gpg is available
 #   rpms/   (with -p)  python3.12 RPMs for: dnf install --disablerepo='*' rpms/*.rpm
 #   wheels/ (with -r)  wheels for: pip install --no-index --find-links wheels ...
-#   runbook/           nifi-upgrade.sh, lib/, migrate-registry-to-gitlab.py, certs/, docs (no secrets, no run logs)
+#   runbook/           the whole repository: nifi-2.12/, nifi-2.13/, certs/, systemd/, docs (no secrets, no run logs)
 #   MANIFEST.sha256    checksum of every file - check on the other side with: sha256sum -c MANIFEST.sha256
 set -euo pipefail
 
-VERSION=2.12.0; OUT=""; WITH_RPMS=no; REQS=(); ARTIFACT=""; TARBALL=yes
+VERSION=2.13.0; OUT=""; WITH_RPMS=no; REQS=(); ARTIFACT=""; TARBALL=yes
 while getopts "v:o:pr:a:nh" o; do
   case $o in
     v) VERSION=$OPTARG ;; o) OUT=$OPTARG ;; p) WITH_RPMS=yes ;; r) REQS+=("$OPTARG") ;; a) ARTIFACT=$OPTARG ;;

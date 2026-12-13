@@ -20,9 +20,9 @@ was learned in the production run.
 | `lib/nifi_api.py` | Cluster-level REST work: record, quiesce, wait for nodes, verify, resume |
 | `migrate-registry-to-gitlab.py` | NiFi Registry → GitLab Flow Registry Client **with full version history** |
 | `nifi-upgrade.conf.example` | Config template (example addresses) — copy to `nifi-upgrade.conf` (git-ignored) |
-| `systemd/nifi.service` | NiFi unit for the `/data` layout, with the thread limits a large flow needs |
-| `systemd/zookeeper.service`, `systemd/ZOOKEEPER-SYSTEMD.md` | ZooKeeper member on each NiFi node under systemd |
-| `certs/gen-nifi-certs.sh`, `certs/NIFI-TLS.md` | private CA, node and admin certificates; TLS in a NiFi cluster |
+| `../systemd/nifi.service` | NiFi unit for the `/data` layout, with the thread limits a large flow needs |
+| `../systemd/zookeeper.service`, `../systemd/ZOOKEEPER-SYSTEMD.md` | ZooKeeper member on each NiFi node under systemd |
+| `../certs/gen-nifi-certs.sh`, `../certs/NIFI-TLS.md` | private CA, node and admin certificates; TLS in a NiFi cluster |
 
 ## 2. What the automation does
 
@@ -76,10 +76,10 @@ rollback   restore every node from its backup, point the symlink back, start the
    production setup (`nifi.web.https.host`, `nifi.cluster.node.address`), so certificates must contain the IP;
    ZooKeeper's `server.N` lines should use IPs too.
 8. **ZooKeeper healthy** (one leader, two followers) and run under systemd —
-   [systemd/ZOOKEEPER-SYSTEMD.md](systemd/ZOOKEEPER-SYSTEMD.md). Know your ZooKeeper root
+   [systemd/ZOOKEEPER-SYSTEMD.md](../systemd/ZOOKEEPER-SYSTEMD.md). Know your ZooKeeper root
    (`nifi.zookeeper.root.node`); it is the same in `state-management.xml`.
 9. **API credentials:** an admin client certificate (`NIFI_CLIENT_CERT/KEY`) with the admin's policies; OIDC
-   logins cannot be scripted. [certs/NIFI-TLS.md](certs/NIFI-TLS.md).
+   logins cannot be scripted. [certs/NIFI-TLS.md](../certs/NIFI-TLS.md).
 10. **Back up separately:** `nifi.sensitive.props.key`, keystores and their passwords.
 11. **NARs:** the Hadoop group (Hadoop, Hadoop libraries, Parquet, Hadoop DBCP) is not in the 2.12.0 zip: copy the
     2.12.0 builds into `nifi-2.12.0/extensions/` after `stage`. Kudu has no 2.x build — replace it first. Guide 1.4.
@@ -182,6 +182,7 @@ Limits: nested versioned groups are refused; git versions are SHAs; commits are 
 | 10 | UI slow, `WebClientServiceException ... HttpTimeoutException` | one node slow after start: provenance cleanup thread at 100 % CPU (repository above its 10 GB limit), heavy status computation | wait; one UI tab; status-history buffer 240; size provenance (guide 3.7) |
 | 11 | review of `nifi.properties`: Python switched off (`#nifi.python.command`) | 2.12 ships it commented out | set it when Python processors exist (guide 1.1) |
 | 12 | 53 `Failed to synchronize ... with Flow Registry`, 2 orphaned FlowFiles | pre-existing: versions missing in the bucket, deleted queues | after the upgrade (guide Phase 6) |
+| 13 | load balancing failed: sender `EOFException ... Protocol Version Acknowledgment`, receiver `peer not authenticated`, then `Peer Certificate Identities [<host>, <lb-name>] not authorized for Load Balancing` | 2.12 matches the sender certificate's **DNS** SANs against the node addresses; production addresses are IPs (the 2.12.0 migration notes require DNS host names for `nifi.cluster.node.address` / `load.balance.host` with TLS) | node certificates re-issued with the IP also as `DNS:<ip>` (`../certs/gen-nifi-certs.sh -r`), rolling restart; long term: host names as node addresses |
 
 ### On the test system
 

@@ -138,12 +138,12 @@ A symlink created later (`ln -sfn`) gets the directory's label again: run `sudo 
 after every manual re-link. `nifi-upgrade.sh` does this itself on `switch` and `rollback`, and `preflight` fails when
 a label is wrong. After a start, `sudo ausearch -m avc,user_avc -ts recent` should be empty (don't `grep nifi`: the
 denial only says `name="current"`). ZooKeeper under `/data` needs the same rule:
-[ZOOKEEPER-SYSTEMD.md §3](systemd/ZOOKEEPER-SYSTEMD.md).
+[ZOOKEEPER-SYSTEMD.md §3](../systemd/ZOOKEEPER-SYSTEMD.md).
 
 ### 0.5 Install the systemd unit and the OS limits
 
 ```bash
-sudo cp systemd/nifi.service /etc/systemd/system/nifi.service
+sudo cp ../systemd/nifi.service /etc/systemd/system/nifi.service
 ls -d /usr/lib/jvm/*21*               # adjust JAVA_HOME in the unit if Java 21 lives elsewhere
 sudo systemctl daemon-reload && sudo systemctl enable nifi
 echo 'vm.max_map_count=1048576' | sudo tee /etc/sysctl.d/90-nifi.conf && sudo sysctl -p /etc/sysctl.d/90-nifi.conf
@@ -238,12 +238,12 @@ Iceberg, AWS, Azure, GCP, Kafka and Avro NARs are in the 2.12.0 zip. Kudu check:
 ### 2.1 What goes to the admin host
 
 ```
-/data/docs/nifi-upgrade/                  this repository (git clone or copy)
+/data/docs/nifi-upgrade/                  this repository (git clone or copy); run everything from nifi-2.12/
 /data/docs/nifi-dist/nifi-2.12.0-bin.zip  the release zip
 /data/docs/nifi-dist/nars-2.12.0/         only if step 1.4 found Hadoop/Parquet NARs (step 2.3)
 ```
 
-`offline/prepare-offline-bundle.sh` is optional: it is only needed for the python3.12 RPMs and the pip wheels
+`../offline/prepare-offline-bundle.sh -v 2.12.0` is optional: it is only needed for the python3.12 RPMs and the pip wheels
 (steps 3.3 and 3.4).
 
 ### 2.2 (optional) Check the zip against Apache — skipped in production
@@ -324,8 +324,8 @@ done
 ### 3.5 API credentials for the scripts
 
 OIDC logins can't be scripted, so the scripts use an **admin client certificate**: an existing one, or one from
-[`certs/gen-nifi-certs.sh`](certs/gen-nifi-certs.sh) added as a user with the admin's policies
-([certs/NIFI-TLS.md](certs/NIFI-TLS.md) §4–6). Test:
+[`../certs/gen-nifi-certs.sh`](../certs/gen-nifi-certs.sh) added as a user with the admin's policies
+([certs/NIFI-TLS.md](../certs/NIFI-TLS.md) §4–6). Test:
 
 ```bash
 curl -s --cacert ca.crt --cert admin.crt --key admin.key https://10.0.10.11:8001/nifi-api/flow/current-user | grep -o '"identity":"[^"]*"'
@@ -334,7 +334,7 @@ curl -s --cacert ca.crt --cert admin.crt --key admin.key https://10.0.10.11:8001
 ### 3.6 Write the configuration
 
 ```bash
-cd /data/docs/nifi-upgrade && cp nifi-upgrade.conf.example nifi-upgrade.conf
+cd /data/docs/nifi-upgrade/nifi-2.12 && cp nifi-upgrade.conf.example nifi-upgrade.conf
 ```
 
 The example already mirrors the production layout; change the addresses and paths:
@@ -394,7 +394,7 @@ Every key must appear exactly once (`grep -n`), with a unit NiFi understands (`3
   the OS. Don't give the heap almost all of the RAM.
 - **ZooKeeper healthy and addressed by IP:** on each node `echo srvr | timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181; cat >&3; cat <&3' | grep Mode`
   → one `leader`, two `follower`. `zoo.cfg` `server.N=` lines should use IPs (with `quorumListenOnAllIPs=true`),
-  so a hostname change can't break the ensemble. Run it under systemd: [ZOOKEEPER-SYSTEMD.md](systemd/ZOOKEEPER-SYSTEMD.md).
+  so a hostname change can't break the ensemble. Run it under systemd: [ZOOKEEPER-SYSTEMD.md](../systemd/ZOOKEEPER-SYSTEMD.md).
 - **One ZooKeeper root:** `nifi.zookeeper.root.node` and the `Root Node` of the `zk-provider` in
   `state-management.xml` must be the same on all nodes (`preflight` prints both). Use that root in every `zkCli.sh`
   command — not `/nifi` unless that is really your root.
@@ -560,6 +560,7 @@ skipped — cluster-scope state that 2.12 changed in ZooKeeper.
 | UI: `WebClientServiceException: Request execution failed ... /flow/process-groups/root/status`, `HttpTimeoutException: request timed out` | one node answers slower than the cluster read timeout | `top -H -p <pid>`: `Provenance Repo…` busy = provenance cleanup (ends by itself, 3.7); `GC Thread`/`G1` busy = heap; else load after start. Keep one UI tab open; timeouts up to 60 s |
 | One thread `Provenance Repo…` at 100 % CPU for hours | provenance above `max.storage.size`, cleanup/re-index | wait; size the disk or shorten `max.storage.time` |
 | `Untrusted proxy` / `Authentication Proxy Server not trusted` | node identity (certificate DN) lacks `/proxy` write | add node users + policies, identical `users.xml`/`authorizations.xml` on all nodes (NIFI-TLS.md 6.3) |
+| Load balancing fails: sender `EOFException ... when expecting a Protocol Version Acknowledgment`; receiver `Peer Certificate Identities [...] not authorized for Load Balancing` | the receiver matches the sender certificate's **DNS** SANs against the node addresses, and the addresses are IPs. The 2.12.0 migration notes require DNS host names for `nifi.cluster.node.address` / `nifi.cluster.load.balance.host` with TLS | re-issue the node certificates with `../certs/gen-nifi-certs.sh -r` (same `-s` subject and `-n` names; adds `DNS:<ip>`), new keystore + password per node, restart one node at a time. Long term: host names as node addresses, as a separate change |
 | Python processors are ghosts after the upgrade | `nifi.python.command` commented out, or Python < 3.10 | 1.1 / 3.3, restart |
 | Ghost components from Hadoop/Parquet | NAR missing in `nifi-2.12.0/extensions/` | 4.3 |
 
